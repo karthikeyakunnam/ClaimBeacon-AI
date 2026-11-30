@@ -1,0 +1,30 @@
+# Local override — remaps host ports that clash with other stacks running on
+# this machine (api 8000 was already bound). Compose auto-merges this file;
+# `!override` replaces the base port list instead of appending to it.
+# Container-internal ports and service URLs are unchanged.
+services:
+  postgres:
+    # Internal network uses postgres:5432; this only remaps the HOST publish
+    # (host 5432 is taken by another stack). App connectivity is unaffected.
+    ports: !override ["15432:5432"]
+  api:
+    ports: !override ["8010:8000"]
+    # Dataset is excluded from the image (PHI-shaped); mount it read-only for
+    # seeding (members.json) and offline eval. DATASET_DIR points seed.py at it.
+    volumes:
+      - ./dataset:/dataset:ro
+    environment:
+      DATASET_DIR: /dataset
+  worker:
+    volumes:
+      - ./dataset:/dataset:ro
+    environment:
+      DATASET_DIR: /dataset
+  litellm:
+    ports: !override ["4010:4000"]
+  frontend:
+    ports: !override ["3010:3000"]
+    # Next.js rewrites run inside this container, so the API target must be the
+    # compose service name, not localhost (which would point at the frontend).
+    environment:
+      NEXT_PUBLIC_API_URL: http://api:8000

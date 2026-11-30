@@ -1,0 +1,78 @@
+name: ClaimBeacon Cloud Run deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  REGION: ${{ vars.GCP_REGION || 'asia-south1' }}
+  PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+  REPOSITORY: ${{ vars.GCP_ARTIFACT_REPOSITORY || 'claimbeacon' }}
+  API_SERVICE: claimbeacon-api
+  WEB_SERVICE: claimbeacon-web
+
+jobs:
+  deploy:
+    name: Build and deploy immutable images
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Configure Artifact Registry
+        run: gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
+
+      - name: Build and push API
+        env:
+          API_IMAGE: ${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.REPOSITORY }}/api:${{ github.sha }}
+        run: |
+          docker build -t "$API_IMAGE" ./backend
+          docker push "$API_IMAGE"
+          echo "API_IMAGE=$API_IMAGE" >> "$GITHUB_ENV"
+
+      - name: Deploy API to Cloud Run
+        run: |
+          gcloud run deploy "$API_SERVICE" \
+            --image "$API_IMAGE" \
+            --region "$REGION" \
+            --project "$PROJECT_ID" \
+            --platform managed \
+            --port 8080 \
+            --allow-unauthenticated \
+            --set-env-vars 'APP_ENV=cloud,PORT=8080,CORS_ORIGINS=["*"],MINIO_SECURE=true,QDRANT_COLLECTION=policy_documents' \
+            --set-secrets DATABASE_URL=CLAIMBEACON_DATABASE_URL:latest,REDIS_URL=CLAIMBEACON_REDIS_URL:latest,QDRANT_URL=CLAIMBEACON_QDRANT_URL:latest,MINIO_ENDPOINT=CLAIMBEACON_MINIO_ENDPOINT:latest,MINIO_ACCESS_KEY=CLAIMBEACON_MINIO_ACCESS_KEY:latest,MINIO_SECRET_KEY=CLAIMBEACON_MINIO_SECRET_KEY:latest,GROQ_API_KEY=CLAIMBEACON_GROQ_API_KEY:latest,HUGGINGFACE_API_KEY=CLAIMBEACON_HUGGINGFACE_API_KEY:latest,LITELLM_BASE_URL=CLAIMBEACON_LITELLM_BASE_URL:latest,LITELLM_MASTER_KEY=CLAIMBEACON_LITELLM_MASTER_KEY:latest,JWT_SECRET=CLAIMBEACON_JWT_SECRET:latest
+          echo "API_URL=$(gcloud run services describe "$API_SERVICE" --region "$REGION" --format='value(status.url)')" >> "$GITHUB_ENV"
+
+      - name: Build and push frontend
+        env:
+          WEB_IMAGE: ${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.REPOSITORY }}/web:${{ github.sha }}
+        run: |
+          docker build -f frontend/Dockerfile.cloudrun --build-arg NEXT_PUBLIC_API_URL="$API_URL" -t "$WEB_IMAGE" ./frontend
+          docker push "$WEB_IMAGE"
+          echo "WEB_IMAGE=$WEB_IMAGE" >> "$GITHUB_ENV"
+
+      - name: Deploy frontend to Cloud Run
+        run: |
+          gcloud run deploy "$WEB_SERVICE" \
+            --image "$WEB_IMAGE" \
+            --region "$REGION" \
+            --project "$PROJECT_ID" \
+            --platform managed \
+            --port 8080 \
+            --allow-unauthenticated
+
+      - name: Print release coordinates
+        run: |
+          echo "API: $(gcloud run services describe "$API_SERVICE" --region "$REGION" --format='value(status.url)')"
+          echo "Web: $(gcloud run services describe "$WEB_SERVICE" --region "$REGION" --format='value(status.url)')"
